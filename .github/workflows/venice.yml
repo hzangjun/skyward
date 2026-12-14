@@ -76,7 +76,7 @@ jobs:
           echo "$(cat prebuilt/venice/vendor_boot/stock.sha256)  stock/vendor_boot.img" | sha256sum --check
       - name: Pack the recovery into the vendor_boot fragment
         run: |
-          tools/skyward-pack vendorboot \
+          tools/skyward-pack vendor-boot \
             --stock stock/vendor_boot.img \
             --binary tools/skyward \
             --system-init tools/system-init \

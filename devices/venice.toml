@@ -2,7 +2,7 @@
 #
 # 构建：恢复 ramdisk 在 vendor_boot 的 recovery 片段里（没有 recovery 分区），
 # 由 .github/workflows/venice.yml 用 prebuilt/venice/vendor_boot/ 的原厂组件
-# 重建 stock 镜像，再 skyward-pack vendorboot 替换片段。因此本文件不需要 [stock]。
+# 重建 stock 镜像，再 skyward-pack vendor-boot 替换片段。因此本文件不需要 [stock]。
 #
 # 由 nezha（小米 17 Ultra）派生。Skyward 不重建厂商 HAL，也不带内核：
 # 驱动与系统服务全部从原厂分区加载，所以换 SoC（SM8850 canoe -> SM8950 maili）
