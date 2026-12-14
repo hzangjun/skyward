@@ -1,17 +1,11 @@
 # Xiaomi 18 (venice) recovery tools
 
-These two binaries are taken from the working Xiaomi 18 Pro (`hongkong`) Skyward
-recovery image. That Skyward build already contains the touch host processing
-(THP) support used by the Xiaomi 18 / 18 Pro GT9926 panel:
-
 - `skyward` is installed as `/system/bin/recovery`.
 - `system-init` is the static first program for a system installed beside the
   installed one.
 
-The Rust source in this branch does not yet implement `touch.thp`; the venice
-workflow therefore packs these binaries with the configuration in
-`devices/venice.toml`. The packer itself is built from source. Replace these
-files with source-built binaries after THP support is available here.
+The venice workflow packs these tools with the configuration in
+`devices/venice.toml`.
 
 SHA-256:
 
