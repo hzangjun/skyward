@@ -9,7 +9,7 @@ use anyhow::{ensure, Context, Result};
 
 const HEADER_SIZE: usize = 2128;
 const ENTRY_SIZE: usize = 108;
-const RECOVERY_TYPE: u32 = 2;
+const RECOVERY_TYPE: usize = 2;
 
 pub struct VendorBoot {
     header: Vec<u8>,
@@ -26,7 +26,7 @@ struct Entry {
     index: usize,
     offset: usize,
     size: usize,
-    kind: u32,
+    kind: usize,
     name: String,
 }
 
