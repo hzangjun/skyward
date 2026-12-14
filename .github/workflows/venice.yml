@@ -4,7 +4,7 @@ name: Build Skyward for Xiaomi 18 (venice)
 # recovery 分区：上游 build.yml 的 recovery 任务按 [stock] 从 OTA 包里取
 # recovery 分区，venice 没有这一段，所以单独一个任务，用本仓库
 # prebuilt/venice/vendor_boot/ 里从机器上取下的原厂组件重建 vendor_boot，
-# 再让 skyward-pack vendorboot 把恢复片段替换成 Skyward。
+# 再让 skyward-pack vendor-boot 把恢复片段替换成 Skyward。
 on:
   workflow_dispatch:
   push:
@@ -28,24 +28,19 @@ concurrency:
 
 jobs:
   tools:
-    name: Build the recovery service and the packer
+    name: Build the packer and gather the recovery tools
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - name: Build the recovery service for the phone
-        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
-      - name: Build the second system's first program, static
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
       - name: Build the packer
         run: cargo build --locked --release -p skyward-pack
       - name: Gather them
         run: |
           mkdir tools
-          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
-          cp target/system-init/aarch64-linux-android/release/system-init tools/
+          cp target/release/skyward-pack tools/
+          cp prebuilt/venice/tools/skyward tools/
+          cp prebuilt/venice/tools/system-init tools/
       - uses: actions/upload-artifact@v7
         with:
           name: venice-tools
@@ -64,7 +59,7 @@ jobs:
           name: venice-tools
           path: tools
       - name: Make the tools runnable
-        run: chmod +x tools/skyward tools/skyward-pack
+        run: chmod +x tools/skyward tools/system-init tools/skyward-pack
       - name: Rebuild the stock vendor_boot from the components taken off the phone
         run: |
           mkdir -p stock
