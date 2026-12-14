@@ -1,0 +1,95 @@
+name: Build Skyward for Xiaomi 18 (venice)
+
+# venice 把恢复 ramdisk 放在 vendor_boot 的一个片段里，而不是独立的
+# recovery 分区：上游 build.yml 的 recovery 任务按 [stock] 从 OTA 包里取
+# recovery 分区，venice 没有这一段，所以单独一个任务，用本仓库
+# prebuilt/venice/vendor_boot/ 里从机器上取下的原厂组件重建 vendor_boot，
+# 再让 skyward-pack vendorboot 把恢复片段替换成 Skyward。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "devices/venice.toml"
+      - "crates/skyward-pack/**"
+      - "crates/skyward-bootimg/**"
+      - "prebuilt/venice/**"
+      - "scripts/**"
+      - ".github/workflows/venice.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: skyward-venice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tools:
+    name: Build the recovery service and the packer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: venice-tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  venice:
+    name: vendor_boot for venice
+    needs: [tools]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: venice-tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
+      - name: Rebuild the stock vendor_boot from the components taken off the phone
+        run: |
+          mkdir -p stock
+          python3 scripts/venice_vendor_boot.py pack \
+            --components prebuilt/venice/vendor_boot \
+            --ramdisk prebuilt/venice/vendor_boot/recovery-stock.lz4 \
+            --output stock/vendor_boot.img \
+            --report stock/components-report.json
+          echo "$(cat prebuilt/venice/vendor_boot/stock.sha256)  stock/vendor_boot.img" | sha256sum --check
+      - name: Pack the recovery into the vendor_boot fragment
+        run: |
+          tools/skyward-pack vendorboot \
+            --stock stock/vendor_boot.img \
+            --binary tools/skyward \
+            --system-init tools/system-init \
+            --config devices/venice.toml \
+            --font resources/fonts/MiSansVF.ttf \
+            --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt \
+            --out skyward-venice-vendor_boot.img
+      - name: Zip the image
+        run: zip -9 skyward-venice-vendor_boot.img.zip skyward-venice-vendor_boot.img
+      - uses: actions/upload-artifact@v7
+        with:
+          name: skyward-venice-vendor_boot
+          path: skyward-venice-vendor_boot.img.zip
+          if-no-files-found: error
+          retention-days: 14

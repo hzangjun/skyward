@@ -6,7 +6,7 @@ name: Build
 # it can build for one device alone.
 on:
   push:
-    branches: ["**"]
+    # venice 的分支构建在 venice.yml；这里只保留发布标签与手动触发
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -101,7 +101,9 @@ jobs:
             test -f "devices/$DEVICE.toml"
             echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
           else
-            echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+            # venice 的恢复内容在 vendor_boot 片段里，没有 [stock] recovery 分区，
+            # 由 venice.yml 单独构建，这里不排进按 recovery 分区的矩阵。
+            echo "devices=$(for f in devices/*.toml; do grep -q '^\[stock\]' "$f" || continue; basename -s .toml "$f"; done | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
           fi
 
   recovery:

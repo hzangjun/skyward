@@ -1,0 +1,115 @@
+# 小米 18（标准版）/ venice —— Skyward 机型配置
+#
+# 构建：恢复 ramdisk 在 vendor_boot 的 recovery 片段里（没有 recovery 分区），
+# 由 .github/workflows/venice.yml 用 prebuilt/venice/vendor_boot/ 的原厂组件
+# 重建 stock 镜像，再 skyward-pack vendorboot 替换片段。因此本文件不需要 [stock]。
+#
+# 由 nezha（小米 17 Ultra）派生。Skyward 不重建厂商 HAL，也不带内核：
+# 驱动与系统服务全部从原厂分区加载，所以换 SoC（SM8850 canoe -> SM8950 maili）
+# 只需要重写这份配置。下面每个 TODO 都要用米18 的实际固件/实机核对后填。
+#
+# 标注 TODO 的项是「占位、必须替换」；未标注的项通常跨机型通用，但仍建议核一遍。
+
+[device]
+codename = "venice"
+brand = "Xiaomi"
+model = "Xiaomi 18"     # 实机 M261DB
+ab = true
+soc = { hans = "第六代骁龙®8至尊版移动平台", hant = "Snapdragon® 8 Elite Gen 6 行動平台", en = "Snapdragon® 8 Elite Gen 6 Mobile Platform" }
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+width = 1120             # 已确认
+height = 2436            # 已确认（截图分辨率）
+density = 480            # 已确认：wm density=480
+diagonal = 6.4           # 报道 6.4 英寸 120Hz
+corner_radius = 170      # TODO: 按原厂设置滑入时的圆角半径，可用 skyward-preview 试
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
+# 实测：触控是 Goodix（goodix_core_9926）+ 小米自家 touch 层（xiaomi_touch），
+# lsmod 显示 xiaomi_touch 依赖 goodix_core_9926。输入设备为 Xiaomi_Touch_Input_0。
+load = ["goodix_core_9926", "xiaomi_touch"]
+
+[touch]
+# 已确认：本机 /sys/class/touch/touch_dev/ 下确有 enable_touch_raw，
+# 且输入设备是 Xiaomi_Touch_Input_0（Xiaomi 自家 touch 层，与 nezha 同构）。
+writes = [{ path = "/sys/class/touch/touch_dev/enable_touch_raw", value = "0" }]
+
+[firmware]
+partition = "modem"
+
+[partitions]
+mounted = ["persist"]
+
+[logd]
+libraries = ["/mnt/system/system/lib64/libsysutils.so", "/mnt/system/system/lib64/libcap.so"]
+
+# 内核 post_boot：把 CPU 交给 WALT、允许 idle 掉电、设内存总线。
+# TODO: 确认米18 的 vendor 里仍是这个脚本路径（os4 起都是）。
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+[wlan]
+# 实测：/sys/kernel/cnss/wcn_name = "fig"，lsmod 里跑的是 qca_cld3_fig_v2
+#（modules.dep 里还躺着 _kiwi_v2 / _peach_v2 / _wcn7750，是多 SKU 一起打的，别选错）。
+#       “rfkill” 是内核自带模块，保留。
+modules = ["rfkill", "qca_cld3_fig_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/system/lib64", "/vendor/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"
+
+[update]
+server = "https://update.miui.com/updates/miotaV3.php"
+
+# TODO: 目标原厂版本。构建时 skyward-pack 会从这个版本的完整 OTA 包里
+#       取出原厂 recovery 分区，并核对下面的 SHA-256。
+#       标准版 18 中国版完整包形如 venice-ota_full-OS4.0.x.0.XV?CNXM-user-17.0-<hash>.zip
+#       （代号 venice 为报道值，以本机 ro.product.device 为准）
+#       下载后：sha256sum 解出来的 recovery.img
+# 注意：venice 没有独立的 recovery 分区，recovery 是 vendor_boot 里
+#       type=2 的 'recovery' 片段（28,073,971 字节，LZ4 legacy 压缩，
+#       解开是 51,254,528 字节的 cpio，含 system/bin/recovery）。
+#       skyward-pack 的 stock/recovery 两条命令都按“recovery 分区镜像 +
+#       AVB footer”工作，所以这一段在没有上游支持前填不出来，先留注释。
+# [stock]
+# version = "OS4.0.6.0.XEQCNXM"   # 本机 ro.mi.os.version.incremental
+# package = "TODO_完整包直链"
+# recovery = "TODO"
+
+[haptics]
+resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
+strength = { lightest = 0.25, strongest = 0.75 }
+
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/mitee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
+[wipe]
+logs = [
+    "/data/miuilog",
+    "/data/vendor/diag",
+    "/data/vendor/bsplog",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ramdump_ssr",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]

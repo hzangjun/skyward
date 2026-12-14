@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
 use skyward_config::ramdisk as paths;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 mod avb;
 mod described;
+mod vendor_boot;
 
 use skyward_bootimg::{BootImage, Ramdisk};
 
@@ -85,6 +86,40 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Build a Skyward recovery inside a vendor_boot image whose recovery
+    /// ramdisk is a fragment (type 2) of the vendor ramdisk rather than a
+    /// partition of its own: the platform fragment (type 1), any other
+    /// fragment, the DTB, the bootconfig and their places are kept, only the
+    /// recovery fragment becomes Skyward. The image ends in an unsigned AVB
+    /// footer of its own, as Recovery's does.
+    VendorBoot {
+        /// The device's stock vendor_boot image: the whole partition, as the
+        /// phone holds it, ending in its AVB footer.
+        #[arg(long)]
+        stock: PathBuf,
+        /// Skyward built for the device (aarch64-linux-android).
+        #[arg(long)]
+        binary: PathBuf,
+        /// The first program of a system installed beside the installed
+        /// one, skyward-system-init built for the device and linked
+        /// statically.
+        #[arg(long)]
+        system_init: PathBuf,
+        /// The device configuration, devices/<codename>.toml.
+        #[arg(long)]
+        config: PathBuf,
+        /// The UI typeface.
+        #[arg(long)]
+        font: PathBuf,
+        /// The terminal's monospaced typeface.
+        #[arg(long)]
+        mono: PathBuf,
+        /// The monospaced typeface's licence, which goes with it.
+        #[arg(long)]
+        mono_license: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Take what a device's own partitions say of the programs they carry
     /// out of its stock build's full update package on its server: the
     /// init scripts, the service descriptions, the accounts and the build
@@ -129,45 +164,7 @@ fn main() -> Result<()> {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
-            // A stock recovery ramdisk has no third-party tree; refuse to build
-            // on top of another custom recovery.
-            if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
-                anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
-            }
-            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
-            skyward_config::DeviceConfig::load(&config)?;
-            rd.replace(paths::RECOVERY, read(&binary)?)?;
-            // Install scripts look for the commands a stock recovery lacks
-            // among its programs, and its unzip there too, a link to ziptool
-            // until it points here; the recovery binary is each of them.
-            let (_, recovery) = paths::RECOVERY.rsplit_once('/').expect("the recovery binary is in a folder");
-            for command in paths::COMMANDS {
-                rd.link(command, recovery)?;
-            }
-            rd.add(paths::SYSTEM_INIT, 0o755, read(&system_init)?)?;
-            rd.add(paths::CONFIG, 0o644, read(&config)?)?;
-            rd.add(paths::FONT, 0o644, read(&font)?)?;
-            rd.add(paths::MONO, 0o644, read(&mono)?)?;
-            rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
-            // A stock ramdisk may run logd without any scheduling profiles,
-            // and logd stops as soon as it cannot find the one it asks for.
-            if rd.find(paths::TASK_PROFILES).is_none() {
-                rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
-            }
-            rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
-            // On an unlocked device adbd keeps root when ro.secure is 0 and
-            // lets any computer in without authorization when ro.adb.secure is
-            // 0; init lets a later line of a property file override an earlier
-            // one. update_engine refuses a package built before the recovery
-            // itself unless both of the last two are set; the recovery checks
-            // packages against the installed system instead.
-            let stock_props = &rd
-                .find(paths::PROP_DEFAULT)
-                .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
-                .data;
-            let mut props = without(stock_props, &BUILD_VERSION);
-            props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
-            rd.replace(paths::PROP_DEFAULT, props)?;
+            skyward_ramdisk(&mut rd, &stock, &binary, &system_init, &config, &font, &mono, &mono_license)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
             // The bootloader holds the rollback index of each partition
@@ -177,6 +174,22 @@ fn main() -> Result<()> {
             let rollback_index = avb::stock_rollback_index(&std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?)
                 .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
             write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
+        }
+        Cmd::VendorBoot { stock, binary, system_init, config, font, mono, mono_license, out } => {
+            let bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
+            let size = partition_size(&stock)?;
+            let rollback_index = avb::stock_rollback_index(&bytes)
+                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+            let mut img = vendor_boot::VendorBoot::parse(&bytes).with_context(|| format!("read {}", stock.display()))?;
+            let mut rd = Ramdisk::decode(img.recovery_fragment()?).context("decode the stock recovery fragment")?;
+            skyward_ramdisk(&mut rd, &stock, &binary, &system_init, &config, &font, &mono, &mono_license)?;
+            let payload = rd.encode()?;
+            img.replace_recovery(&payload)?;
+            let image = img.to_bytes()?;
+            let footed = avb::footed(&image, "vendor_boot", size, &Sha256::digest(&image), rollback_index)?;
+            std::fs::write(&out, &footed).with_context(|| format!("write {}", out.display()))?;
+            println!("wrote {} ({} bytes in all, recovery fragment {} bytes)", out.display(), footed.len(), payload.len());
+            Ok(())
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
@@ -256,6 +269,63 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 /// recovery's cgroup setup mounts no controllers, so of all a system's
 /// profiles do, only the timer slack applies here.
 const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
+
+
+/// What a Skyward recovery puts into a stock ramdisk: the recovery service,
+/// the commands it answers to, the system-init, the configuration and the
+/// fonts, and the properties that let adbd run as root on an unlocked device.
+#[allow(clippy::too_many_arguments)]
+fn skyward_ramdisk(
+    rd: &mut Ramdisk,
+    stock: &Path,
+    binary: &PathBuf,
+    system_init: &PathBuf,
+    config: &PathBuf,
+    font: &PathBuf,
+    mono: &PathBuf,
+    mono_license: &PathBuf,
+) -> Result<()> {
+    // A stock recovery ramdisk has no third-party tree; refuse to build
+    // on top of another custom recovery.
+    if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
+        bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
+    }
+    let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+    skyward_config::DeviceConfig::load(config)?;
+    rd.replace(paths::RECOVERY, read(binary)?)?;
+    // Install scripts look for the commands a stock recovery lacks
+    // among its programs, and its unzip there too, a link to ziptool
+    // until it points here; the recovery binary is each of them.
+    let (_, recovery) = paths::RECOVERY.rsplit_once('/').expect("the recovery binary is in a folder");
+    for command in paths::COMMANDS {
+        rd.link(command, recovery)?;
+    }
+    rd.add(paths::SYSTEM_INIT, 0o755, read(system_init)?)?;
+    rd.add(paths::CONFIG, 0o644, read(config)?)?;
+    rd.add(paths::FONT, 0o644, read(font)?)?;
+    rd.add(paths::MONO, 0o644, read(mono)?)?;
+    rd.add(paths::MONO_LICENSE, 0o644, read(mono_license)?)?;
+    // A stock ramdisk may run logd without any scheduling profiles,
+    // and logd stops as soon as it cannot find the one it asks for.
+    if rd.find(paths::TASK_PROFILES).is_none() {
+        rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
+    }
+    rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+    // On an unlocked device adbd keeps root when ro.secure is 0 and
+    // lets any computer in without authorization when ro.adb.secure is
+    // 0; init lets a later line of a property file override an earlier
+    // one. update_engine refuses a package built before the recovery
+    // itself unless both of the last two are set; the recovery checks
+    // packages against the installed system instead.
+    let stock_props = &rd
+        .find(paths::PROP_DEFAULT)
+        .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
+        .data;
+    let mut props = without(stock_props, &BUILD_VERSION);
+    props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
+    rd.replace(paths::PROP_DEFAULT, props)?;
+    Ok(())
+}
 
 /// The init rules that give the USB port file transfer, beside adb or
 /// alone, which a stock recovery does not offer.
